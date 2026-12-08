@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -46,7 +47,8 @@ import java.util.Map;
  */
 public class MainActivity extends Activity {
     private static final String HOME = "https://zorivaai.com/app/";
-    private static final int REQ_MIC = 1, REQ_FILE = 2;
+    private static final int REQ_MIC = 1, REQ_FILE = 2, REQ_CALLS = 3;
+    private String pendingCallLang = "en";
 
     private WebView web;
     private TextToSpeech tts;
@@ -257,6 +259,22 @@ public class MainActivity extends Activity {
             }
         }
 
+        /** The call assistant: asks for the call permissions once, then runs while switched on. */
+        @JavascriptInterface public boolean callAssistantOn() { return CallAssistant.running; }
+
+        @JavascriptInterface public String callAssistant(boolean on, String lang) {
+            if (!on) { stopService(new Intent(MainActivity.this, CallAssistant.class)); return result(true, "Call assistant is off."); }
+            ArrayList<String> need = new ArrayList<>();
+            String[] all = Build.VERSION.SDK_INT >= 33
+                    ? new String[]{Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS, Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS}
+                    : new String[]{Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG, Manifest.permission.READ_CONTACTS, Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.RECORD_AUDIO};
+            for (String p : all) if (checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) need.add(p);
+            pendingCallLang = lang;
+            if (!need.isEmpty()) { ui.post(() -> requestPermissions(need.toArray(new String[0]), REQ_CALLS)); return result(false, "Please allow the permissions Android is asking for."); }
+            startCallAssistant(lang);
+            return result(true, "Call assistant is on.");
+        }
+
         @JavascriptInterface public String openUrl(String url) {
             try {
                 Uri u = Uri.parse(url == null ? "" : url.trim());
@@ -275,7 +293,21 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] grants) {
         super.onRequestPermissionsResult(code, perms, grants);
+        if (code == REQ_CALLS) {
+            boolean phone = checkSelfPermission(Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+                    && checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED
+                    && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+            if (phone) startCallAssistant(pendingCallLang);
+            js("window.zvAndroidCalls&&zvAndroidCalls(" + phone + ")");
+            return;
+        }
         if (code == REQ_MIC) js("window.zvAndroidMic&&zvAndroidMic(" + (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) + ")");
+    }
+
+    private void startCallAssistant(String lang) {
+        Intent i = new Intent(this, CallAssistant.class).putExtra("lang", lang == null ? "en" : lang);
+        startForegroundService(i);
+        js("window.zvAndroidCalls&&zvAndroidCalls(true)");
     }
 
     @Override
