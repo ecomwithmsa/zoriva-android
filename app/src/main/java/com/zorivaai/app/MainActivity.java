@@ -1,0 +1,306 @@
+package com.zorivaai.app;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.MediaStore;
+import android.provider.Settings;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * ZORIVA AI for Android.
+ * Shows the ZORIVA app from zorivaai.com (same account, companion, AI, tasks) and adds what a website cannot do on a phone,
+ * through a small bridge that the page calls as window.ZVAndroid:
+ *  - Android's own speech recognition and text-to-speech voices,
+ *  - opening installed apps by name, and opening links such as WhatsApp chats.
+ * Nothing is sent or deleted on the owner's behalf: messages open ready in WhatsApp and the owner taps Send.
+ */
+public class MainActivity extends Activity {
+    private static final String HOME = "https://zorivaai.com/app/";
+    private static final int REQ_MIC = 1, REQ_FILE = 2;
+
+    private WebView web;
+    private TextToSpeech tts;
+    private boolean ttsReady;
+    private SpeechRecognizer recognizer;
+    private ValueCallback<Uri[]> fileCallback;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+
+    @Override
+    protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        getWindow().setStatusBarColor(0xFF05060D);
+        getWindow().setNavigationBarColor(0xFF05060D);
+
+        web = new WebView(this);
+        web.setBackgroundColor(0xFF05060D);
+        setContentView(web);
+
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setUserAgentString(s.getUserAgentString() + " ZORIVA-Android/1.0");
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
+
+        web.addJavascriptInterface(new Bridge(), "ZVAndroid");
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                Uri u = req.getUrl();
+                String host = u.getHost();
+                if ("https".equals(u.getScheme()) && host != null && (host.equals("zorivaai.com") || host.endsWith(".zorivaai.com"))) return false;
+                openExternal(u); // WhatsApp, other websites, phone dialer: open in the right app
+                return true;
+            }
+        });
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onPermissionRequest(PermissionRequest request) { // the page's own microphone, only when Android already allows it
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                } else request.deny();
+            }
+
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) { // payment receipts
+                if (fileCallback != null) fileCallback.onReceiveValue(null);
+                fileCallback = callback;
+                try { startActivityForResult(params.createIntent(), REQ_FILE); } catch (ActivityNotFoundException e) { fileCallback = null; return false; }
+                return true;
+            }
+        });
+
+        tts = new TextToSpeech(this, status -> ttsReady = status == TextToSpeech.SUCCESS);
+        tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+            @Override public void onStart(String id) { js("window.zvAndroidSpeech&&zvAndroidSpeech('start')"); }
+            @Override public void onDone(String id) { js("window.zvAndroidSpeech&&zvAndroidSpeech('done')"); }
+            @Override public void onError(String id) { js("window.zvAndroidSpeech&&zvAndroidSpeech('error')"); }
+        });
+
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+        }
+        if (saved != null) web.restoreState(saved); else web.loadUrl(HOME);
+    }
+
+    private void js(String code) { ui.post(() -> web.evaluateJavascript("try{" + code + "}catch(e){}", null)); }
+
+    private void openExternal(Uri u) {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, u);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (ActivityNotFoundException e) {
+            js("window.zvAndroidNote&&zvAndroidNote(" + JSONObject.quote("No app on this phone can open " + u.getScheme() + " links.") + ")");
+        }
+    }
+
+    private static String tag(String lang) {
+        switch (lang == null ? "" : lang) {
+            case "ur": return "ur-PK";
+            case "ar": return "ar-SA";
+            case "bn": return "bn-BD";
+            case "hi": return "hi-IN";
+            default: return "en-US";
+        }
+    }
+
+    private static String result(boolean ok, String msg) {
+        try { return new JSONObject().put("ok", ok).put("msg", msg).toString(); } catch (Exception e) { return "{\"ok\":false}"; }
+    }
+
+    private void startListening(String lang) {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC);
+            js("window.zvAndroidHeard&&zvAndroidHeard('', 'not-allowed')");
+            return;
+        }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) { js("window.zvAndroidHeard&&zvAndroidHeard('', 'unavailable')"); return; }
+        if (recognizer == null) {
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+            recognizer.setRecognitionListener(new RecognitionListener() {
+                @Override public void onResults(Bundle b) {
+                    ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                    js("window.zvAndroidHeard&&zvAndroidHeard(" + JSONObject.quote(r != null && !r.isEmpty() ? r.get(0) : "") + ", '')");
+                }
+                @Override public void onError(int error) {
+                    String e = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ? "no-speech"
+                            : error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ? "not-allowed" : "error-" + error;
+                    js("window.zvAndroidHeard&&zvAndroidHeard('', " + JSONObject.quote(e) + ")");
+                }
+                @Override public void onReadyForSpeech(Bundle b) { js("window.zvAndroidHeard&&zvAndroidHeard(null, 'listening')"); }
+                @Override public void onBeginningOfSpeech() {}
+                @Override public void onRmsChanged(float v) {}
+                @Override public void onBufferReceived(byte[] b) {}
+                @Override public void onEndOfSpeech() {}
+                @Override public void onPartialResults(Bundle b) {}
+                @Override public void onEvent(int t, Bundle b) {}
+            });
+        }
+        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag(lang));
+        i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
+        recognizer.startListening(i);
+    }
+
+    /** What the ZORIVA page can ask the phone to do. */
+    private class Bridge {
+        @JavascriptInterface public String platform() { return "android"; }
+
+        @JavascriptInterface public boolean hasVoice(String lang) {
+            return ttsReady && tts.isLanguageAvailable(Locale.forLanguageTag(tag(lang))) >= TextToSpeech.LANG_AVAILABLE;
+        }
+
+        @JavascriptInterface public boolean speak(String text, String lang, String gender, float rate) {
+            if (!ttsReady || text == null || text.isEmpty()) return false;
+            Locale loc = Locale.forLanguageTag(tag(lang));
+            if (tts.isLanguageAvailable(loc) < TextToSpeech.LANG_AVAILABLE) return false;
+            tts.setLanguage(loc);
+            tts.setPitch("male".equals(gender) ? 0.88f : 1.04f);
+            tts.setSpeechRate(Math.max(0.5f, Math.min(1.6f, rate)) * 0.95f);
+            return tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "zv" + System.nanoTime()) == TextToSpeech.SUCCESS;
+        }
+
+        @JavascriptInterface public void stopSpeaking() { if (tts != null) tts.stop(); }
+
+        @JavascriptInterface public boolean canListen() { return SpeechRecognizer.isRecognitionAvailable(MainActivity.this); }
+
+        @JavascriptInterface public void listen(String lang) { ui.post(() -> startListening(lang)); }
+
+        @JavascriptInterface public void stopListening() { ui.post(() -> { if (recognizer != null) recognizer.cancel(); }); }
+
+        /** Names of the apps on this phone, so Zoriva knows what she can open. */
+        @JavascriptInterface public String apps() {
+            JSONArray a = new JSONArray();
+            PackageManager pm = getPackageManager();
+            Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+            for (ResolveInfo r : pm.queryIntentActivities(main, 0)) {
+                String label = String.valueOf(r.loadLabel(pm));
+                if (a.length() < 200) a.put(label);
+            }
+            return a.toString();
+        }
+
+        @JavascriptInterface public String openApp(String name) {
+            if (name == null || name.trim().isEmpty()) return result(false, "No app name was given.");
+            String n = name.trim().toLowerCase(Locale.ROOT);
+            try {
+                Intent special = null;
+                if (n.equals("camera")) special = new Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA);
+                else if (n.equals("settings")) special = new Intent(Settings.ACTION_SETTINGS);
+                else if (n.equals("dialer") || n.equals("phone")) special = new Intent(Intent.ACTION_DIAL);
+                if (special != null) {
+                    final Intent go = special.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    ui.post(() -> startActivity(go));
+                    return result(true, "Opened " + name.trim() + ".");
+                }
+                Map<String, String> known = new HashMap<>();
+                known.put("whatsapp", "com.whatsapp");
+                known.put("whatsapp business", "com.whatsapp.w4b");
+                known.put("youtube", "com.google.android.youtube");
+                known.put("chrome", "com.android.chrome");
+                known.put("gmail", "com.google.android.gm");
+                known.put("maps", "com.google.android.apps.maps");
+                known.put("google maps", "com.google.android.apps.maps");
+                known.put("files", "com.google.android.apps.nbu.files");
+                known.put("file manager", "com.google.android.apps.nbu.files");
+                PackageManager pm = getPackageManager();
+                String pkg = known.get(n);
+                Intent launch = pkg != null ? pm.getLaunchIntentForPackage(pkg) : null;
+                String label = name.trim();
+                if (launch == null) { // match the name shown under the app icon
+                    Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                    List<ResolveInfo> all = pm.queryIntentActivities(main, 0);
+                    ResolveInfo best = null;
+                    for (ResolveInfo r : all) { if (String.valueOf(r.loadLabel(pm)).equalsIgnoreCase(n)) { best = r; break; } }
+                    if (best == null) for (ResolveInfo r : all) { if (String.valueOf(r.loadLabel(pm)).toLowerCase(Locale.ROOT).contains(n)) { best = r; break; } }
+                    if (best != null) { launch = pm.getLaunchIntentForPackage(best.activityInfo.packageName); label = String.valueOf(best.loadLabel(pm)); }
+                }
+                if (launch == null) return result(false, "I couldn't find an app called " + name.trim() + " on this phone.");
+                final Intent go = launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ui.post(() -> startActivity(go));
+                return result(true, "Opened " + label + ".");
+            } catch (Exception e) {
+                return result(false, "Couldn't open " + name.trim() + ": " + e.getMessage());
+            }
+        }
+
+        @JavascriptInterface public String openUrl(String url) {
+            try {
+                Uri u = Uri.parse(url == null ? "" : url.trim());
+                String sc = u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT);
+                if (!(sc.equals("https") || sc.equals("http") || sc.equals("whatsapp") || sc.equals("tel") || sc.equals("sms") || sc.equals("mailto") || sc.equals("geo"))) {
+                    return result(false, "That kind of link isn't allowed.");
+                }
+                ui.post(() -> openExternal(u)); // tel: only opens the dialer; the owner presses Call
+                return result(true, "Opened " + url.trim() + ".");
+            } catch (Exception e) {
+                return result(false, "Couldn't open that link.");
+            }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] grants) {
+        super.onRequestPermissionsResult(code, perms, grants);
+        if (code == REQ_MIC) js("window.zvAndroidMic&&zvAndroidMic(" + (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) + ")");
+    }
+
+    @Override
+    protected void onActivityResult(int code, int res, Intent data) {
+        super.onActivityResult(code, res, data);
+        if (code == REQ_FILE && fileCallback != null) {
+            fileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, data));
+            fileCallback = null;
+        }
+    }
+
+    @Override
+    public void onBackPressed() { if (web.canGoBack()) web.goBack(); else super.onBackPressed(); }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); web.saveState(out); }
+
+    @Override
+    protected void onPause() { super.onPause(); if (tts != null) tts.stop(); if (recognizer != null) recognizer.cancel(); }
+
+    @Override
+    protected void onDestroy() {
+        if (tts != null) tts.shutdown();
+        if (recognizer != null) recognizer.destroy();
+        web.destroy();
+        super.onDestroy();
+    }
+}

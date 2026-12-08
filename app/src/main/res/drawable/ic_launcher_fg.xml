@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A simple "Z" in ZORIVA's cyan-to-violet colours. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#22D3EE"
+        android:pathData="M36,36 L72,36 L72,43 L46,66 L72,66 L72,73 L36,73 L36,66 L62,43 L36,43 Z" />
+    <path android:fillColor="#00000000" android:strokeColor="#8B5CF6" android:strokeWidth="2.5"
+        android:pathData="M54,24 A30,30 0 1,1 53.99,24 Z" />
+</vector>
