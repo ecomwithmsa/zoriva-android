@@ -32,6 +32,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -47,12 +48,15 @@ import java.util.Map;
  */
 public class MainActivity extends Activity {
     private static final String HOME = "https://zorivaai.com/app/";
-    private static final int REQ_MIC = 1, REQ_FILE = 2, REQ_CALLS = 3;
+    private static final int REQ_MIC = 1, REQ_FILE = 2, REQ_CALLS = 3, REQ_CAM = 4, REQ_NOTE = 5;
+    static volatile boolean visible;
+    private PermissionRequest pendingCamera;
     private String pendingCallLang = "en";
 
     private WebView web;
     private TextToSpeech tts;
     private boolean ttsReady;
+    private volatile boolean askedNotes;
     private SpeechRecognizer recognizer;
     private ValueCallback<Uri[]> fileCallback;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -71,7 +75,7 @@ public class MainActivity extends Activity {
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
-        s.setUserAgentString(s.getUserAgentString() + " ZORIVA-Android/1.0");
+        s.setUserAgentString(s.getUserAgentString() + " ZORIVA-Android/1.2");
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
 
@@ -88,8 +92,18 @@ public class MainActivity extends Activity {
         });
         web.setWebChromeClient(new WebChromeClient() {
             @Override
-            public void onPermissionRequest(PermissionRequest request) { // the page's own microphone, only when Android already allows it
-                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            public void onPermissionRequest(PermissionRequest request) { // only for zorivaai.com, and only what Android allows
+                String host = request.getOrigin() == null ? null : request.getOrigin().getHost();
+                if (host == null || !(host.equals("zorivaai.com") || host.endsWith(".zorivaai.com"))) { request.deny(); return; }
+                List<String> want = Arrays.asList(request.getResources());
+                if (want.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)) { // Show Zoriva: the camera, asked for the first time it is used
+                    if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) { request.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE}); return; }
+                    if (pendingCamera != null) pendingCamera.deny();
+                    pendingCamera = request;
+                    requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAM);
+                    return;
+                }
+                if (want.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE) && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                     request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
                 } else request.deny();
             }
@@ -275,6 +289,20 @@ public class MainActivity extends Activity {
             return result(true, "Call assistant is on.");
         }
 
+        /** The reminders on the account, so they also arrive when this app is closed. */
+        @JavascriptInterface public void setReminders(String json) {
+            try {
+                JSONArray a = new JSONArray(json);
+                Reminders.set(MainActivity.this, a);
+                if (a.length() > 0 && Build.VERSION.SDK_INT >= 33 && !askedNotes && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    askedNotes = true;
+                    ui.post(() -> requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, REQ_NOTE));
+                }
+            } catch (Exception ignored) { }
+        }
+
+        @JavascriptInterface public String shownReminders() { return Reminders.takeShown(MainActivity.this); }
+
         @JavascriptInterface public String openUrl(String url) {
             try {
                 Uri u = Uri.parse(url == null ? "" : url.trim());
@@ -299,6 +327,11 @@ public class MainActivity extends Activity {
                     && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
             if (phone) startCallAssistant(pendingCallLang);
             js("window.zvAndroidCalls&&zvAndroidCalls(" + phone + ")");
+            return;
+        }
+        if (code == REQ_CAM && pendingCamera != null) {
+            if (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) pendingCamera.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE}); else pendingCamera.deny();
+            pendingCamera = null;
             return;
         }
         if (code == REQ_MIC) js("window.zvAndroidMic&&zvAndroidMic(" + (grants.length > 0 && grants[0] == PackageManager.PERMISSION_GRANTED) + ")");
@@ -326,7 +359,10 @@ public class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); web.saveState(out); }
 
     @Override
-    protected void onPause() { super.onPause(); if (tts != null) tts.stop(); if (recognizer != null) recognizer.cancel(); }
+    protected void onResume() { super.onResume(); visible = true; }
+
+    @Override
+    protected void onPause() { super.onPause(); visible = false; if (tts != null) tts.stop(); if (recognizer != null) recognizer.cancel(); }
 
     @Override
     protected void onDestroy() {

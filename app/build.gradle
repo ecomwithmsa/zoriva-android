@@ -7,10 +7,16 @@ android {
         applicationId 'com.zorivaai.app'
         minSdk 26
         targetSdk 34
-        versionCode 2
-        versionName '1.1.0'
+        versionCode 3
+        versionName '1.2.0'
+    }
+    // One permanent key, so a new version installs over the old one. Kept in the repository's secrets, never in the code.
+    def ks = System.getenv('ZV_KEYSTORE_FILE')
+    signingConfigs {
+        if (ks) { zoriva { storeFile file(ks); storePassword System.getenv('ZV_KEYSTORE_PASS'); keyAlias 'zoriva'; keyPassword System.getenv('ZV_KEYSTORE_PASS') } }
     }
     buildTypes {
+        debug { if (ks) signingConfig signingConfigs.zoriva }
         release { minifyEnabled false }
     }
     compileOptions {
