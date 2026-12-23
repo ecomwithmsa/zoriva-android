@@ -1,0 +1,52 @@
+{
+  "name": "zoriva-ai",
+  "productName": "ZORIVA AI",
+  "version": "0.3.0",
+  "description": "Zoriva, your AI companion for Windows",
+  "author": "ZORIVA AI <zorivaai@gmail.com>",
+  "main": "main.js",
+  "private": true,
+  "build": {
+    "appId": "com.zorivaai.desktop",
+    "electronLanguages": [
+      "en-US"
+    ],
+    "files": [
+      "main.js",
+      "preload.js",
+      "icon.png"
+    ],
+    "extraResources": [
+      {
+        "from": "helper.ps1",
+        "to": "helper.ps1"
+      },
+      {
+        "from": "wake.ps1",
+        "to": "wake.ps1"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "ZORIVA-AI-Setup-${version}.${ext}",
+      "shortcutName": "ZORIVA AI",
+      "deleteAppDataOnUninstall": false
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  }
+}

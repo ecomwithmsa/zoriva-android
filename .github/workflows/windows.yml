@@ -1,0 +1,40 @@
+name: Windows app
+# Builds the ZORIVA Windows installer and publishes it as a download (never marked "latest", so the Android download link is unchanged).
+on:
+  push:
+    branches: [windows-app]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+      - run: npx electron-builder --win dir --x64 --publish never
+      - name: Make the installer
+        run: |
+          if ! command -v makensis >/dev/null; then
+            export PATH="$PATH:/c/Program Files (x86)/NSIS:/c/Program Files/NSIS"
+            command -v makensis >/dev/null || choco install nsis -y --no-progress
+          fi
+          makensis -V2 setup.nsi
+          ls -la *.exe
+      - name: Publish the download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=$(node -p "require('./package.json').version")
+          F="ZORIVA-AI-Setup-$V.exe"
+          if gh release view "windows-v$V" >/dev/null 2>&1; then
+            gh release upload "windows-v$V" "$F" --clobber
+          else
+            gh release create "windows-v$V" "$F" --target "$GITHUB_SHA" --title "ZORIVA AI for Windows $V" --notes "Install $F on a Windows 10 or 11 PC, then sign in with your ZORIVA account." --latest=false
+          fi
