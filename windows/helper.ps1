@@ -330,11 +330,30 @@ function Show-Due {
 
 # ---------- wait for Zoriva's requests ----------
 Say 'PC control is on.'
+# ---------- Awareness (off until switched on in the ZORIVA icon's menu): only the title of the window in front ----------
+Add-Type -Namespace ZV -Name Fg -MemberDefinition @'
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+'@
+$AwareFile = Join-Path (Join-Path $env:APPDATA 'ZORIVA') 'awareness.json'
+$Private = 'inprivate|incognito|private browsing|1password|bitwarden|keepass|lastpass|dashlane|nordpass|password|zoriva'
+function Get-Active {
+  $h = [ZV.Fg]::GetForegroundWindow(); if ($h -eq [IntPtr]::Zero) { return '' }
+  $procId = [uint32]0; [void][ZV.Fg]::GetWindowThreadProcessId($h, [ref]$procId)
+  $p = Get-Process -Id $procId -ErrorAction SilentlyContinue; if (-not $p -or -not $p.MainWindowTitle) { return '' }
+  $t = "$($p.ProcessName): $($p.MainWindowTitle)"
+  if ($t -match $Private) { return '' } # private browsing, password managers and ZORIVA itself are never shared
+  return $t.Substring(0, [Math]::Min(150, $t.Length))
+}
+function Aware-Headers {
+  try { if ((Test-Path -LiteralPath $AwareFile) -and (Get-Content -LiteralPath $AwareFile -Raw | ConvertFrom-Json).on) { $w = Get-Active; if ($w) { $h = $Headers.Clone(); $h['X-ZV-Window'] = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($w)); return $h } } } catch {}
+  return $Headers
+}
 while ($true) {
   if ($ParentId -and -not (Get-Process -Id $ParentId -ErrorAction SilentlyContinue)) { $Bell.Dispose(); exit 0 } # the app was closed
   Show-Due
   try {
-    $c = Invoke-RestMethod -Uri "$Api/pc/next" -Headers $Headers -TimeoutSec 30
+    $c = Invoke-RestMethod -Uri "$Api/pc/next" -Headers (Aware-Headers) -TimeoutSec 30
     if ($c -and $c.id) {
       Say ("Asked: {0}" -f $c.action)
       $ok = $true

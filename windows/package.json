@@ -1,7 +1,7 @@
 {
   "name": "zoriva-ai",
   "productName": "ZORIVA AI",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Zoriva, your AI companion for Windows",
   "author": "ZORIVA AI <zorivaai@gmail.com>",
   "main": "main.js",
@@ -24,6 +24,10 @@
       {
         "from": "wake.ps1",
         "to": "wake.ps1"
+      },
+      {
+        "from": "hello.ps1",
+        "to": "hello.ps1"
       }
     ],
     "win": {

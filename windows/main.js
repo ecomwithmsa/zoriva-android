@@ -37,12 +37,30 @@ function openEdge() {
   menu();
 }
 function showWin() { if (!win) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
-function show() { stopWake(); if (useEdge()) openEdge(); else showWin(); }
+/* ---------- Lock: Windows Hello (face, fingerprint or PIN) before ZORIVA opens; off until switched on ---------- */
+let unlockedAt = 0, unlocking = false;
+function show() { stopWake(); if (cfg().lock && Date.now() - unlockedAt > 10 * 60000) return unlock(); if (useEdge()) openEdge(); else showWin(); }
+function unlock() {
+  if (unlocking) return; unlocking = true;
+  if (process.platform !== 'win32' && !process.env.ZV_PWSH) { unlocking = false; return; }
+  const script = app.isPackaged ? path.join(process.resourcesPath, 'hello.ps1') : path.join(__dirname, 'hello.ps1');
+  const h = spawn(process.env.ZV_PWSH && !app.isPackaged ? process.env.ZV_PWSH : 'powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  let out = '', done = false; h.stdout.on('data', d => { out += d; });
+  const end = () => {
+    if (done) return; done = true; unlocking = false;
+    if (/^OK/m.test(out)) { unlockedAt = Date.now(); show(); }
+    else if (/NOHELLO/.test(out)) { setCfg({ lock: false }); menu(); dialog.showMessageBox({ type: 'info', title: 'ZORIVA AI', message: 'Windows Hello is not set up on this PC.', detail: 'The lock is now off. Set up Windows Hello in Settings, Accounts, Sign-in options, then switch the lock on again.' }); show(); }
+    else startWake(); // not verified: ZORIVA stays closed
+  };
+  h.on('exit', end); h.on('error', end);
+}
+const awareFile = () => path.join(helperDir(), 'awareness.json');
+function writeAware() { try { fs.mkdirSync(helperDir(), { recursive: true }); fs.writeFileSync(awareFile(), JSON.stringify({ on: !!cfg().aware })); } catch (e) {} }
 const winOpen = () => !!win && win.isVisible() && !win.isMinimized();
 const open = () => useEdge() ? !!edge : winOpen();
 const away = () => { if (win) win.webContents.send('zv:away', !winOpen()); };
 function create() {
-  win = new BrowserWindow({ width: 1280, height: 860, minWidth: 420, minHeight: 600, backgroundColor: '#05060d', icon: ICON, title: 'ZORIVA AI', autoHideMenuBar: true, show: !useEdge() && !process.argv.includes('--hidden'),
+  win = new BrowserWindow({ width: 1280, height: 860, minWidth: 420, minHeight: 600, backgroundColor: '#05060d', icon: ICON, title: 'ZORIVA AI', autoHideMenuBar: true, show: !useEdge() && !cfg().lock && !process.argv.includes('--hidden'),
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false } });
   const s = win.webContents.session, ok = (wc, p) => ours(wc ? wc.getURL() : '') && ['media', 'notifications', 'speaker-selection'].includes(p) && (p !== 'media' || winOpen()); // no microphone or camera while the window is closed
   s.setPermissionRequestHandler((wc, p, cb) => cb(ok(wc, p))); s.setPermissionCheckHandler((wc, p, origin) => ['media', 'notifications'].includes(p) && ours(origin));
@@ -114,6 +132,8 @@ function menu() {
     { label: 'PC control', type: 'checkbox', checked: !!helper, click: () => helper ? pcOff() : useEdge() && !hasToken() ? linkPc() : pcOn(false) },
     { label: 'Listen for "Hey Zoriva" when closed', type: 'checkbox', checked: !!cfg().wake, click: i => { setCfg({ wake: i.checked }); i.checked ? startWake() : stopWake(); } },
     ...(EDGE ? [{ label: 'Use Microsoft Edge voices (Urdu, Arabic, Bengali)', type: 'checkbox', checked: useEdge(), click: i => { setCfg({ edge: i.checked }); if (!i.checked && edge) { const e = edge; edge = null; e.kill(); } if (i.checked) { if (win) { win.hide(); win.loadURL('about:blank'); } } else { if (!win) create(); win.loadURL(SITE + '/app/'); } show(); } }] : []),
+    { label: 'Awareness: tell Zoriva which app I am using', type: 'checkbox', checked: !!cfg().aware, click: i => { setCfg({ aware: i.checked }); writeAware(); if (i.checked && !helper && process.platform === 'win32') tray.displayBalloon({ iconType: 'info', title: 'Awareness is on', content: 'It works while PC control is on. Only the title of the window in front is shared, never your screen. Private browsing and password managers are never shared.' }); } },
+    { label: 'Lock ZORIVA with Windows Hello', type: 'checkbox', checked: !!cfg().lock, click: i => { setCfg({ lock: i.checked }); if (i.checked) unlockedAt = Date.now(); menu(); } },
     { label: 'Start with Windows', type: 'checkbox', checked: login, click: i => { app.setLoginItemSettings({ openAtLogin: i.checked, args: ['--hidden'] }); menu(); } },
     { type: 'separator' }, { label: 'Quit', click: () => { quitting = true; app.quit(); } } ]));
 }
@@ -127,7 +147,8 @@ app.whenReady().then(() => {
   if (!app.isPackaged && process.env.ZV_YES) process.on('SIGUSR2', () => win.close()); // tests only
   if (!app.isPackaged && process.env.ZV_LINKTEST) setTimeout(linkPc, 3000); // tests only
   if (cfg().pc && hasToken()) startHelper();
-  if (useEdge() && !process.argv.includes('--hidden')) openEdge(); else startWake();
+  writeAware();
+  if (!process.argv.includes('--hidden') && (useEdge() || cfg().lock)) show(); else startWake();
   if (useEdge() && !cfg().edgeTold) { setCfg({ edgeTold: true }); setTimeout(() => { if (process.platform === 'win32' && tray) tray.displayBalloon({ iconType: 'info', title: 'ZORIVA opens in Microsoft Edge', content: 'So Zoriva can speak Urdu, Arabic and Bengali for free. Sign in there once. To let her help on this PC, right-click this icon and tick PC control.' }); }, 4000); }
 });
 app.on('before-quit', () => { quitting = true; if (helper) helper.kill(); stopWake(); if (edge) { const e = edge; edge = null; e.kill(); } });
