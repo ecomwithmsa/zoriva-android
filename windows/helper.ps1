@@ -198,7 +198,7 @@ function Get-Plan([string]$p) { # files directly in the folder only; unfinished 
   }
 }
 function Run-More($c) {
-  $a = ([string]$c.a).Trim()
+  $a = ([string]$c.a).Trim(); $b = [string]$c.b
   switch ([string]$c.action) {
     'close_app' {
       $hit = @(Find-Open $a); $n = $hit[0].ProcessName
@@ -270,6 +270,46 @@ function Run-More($c) {
       }
       Remove-Item -LiteralPath $UndoFile
       return "Put $n files back." + $(if ($bad) { " $bad had been changed or moved since, so I left them." } else { '' })
+    }
+    'rename' {
+      $src = Find-Any $a; $new = ([string]$b -replace '[\\/:*?"<>|]', '').Trim()
+      if (-not $new -or $new -match '^\.+$') { throw 'Tell me the new name.' }
+      if ($src -eq $UserHome -or $Roots -contains $src) { throw 'For safety, Zoriva does not rename your main folders.' }
+      if (-not [IO.Path]::GetExtension($new) -and (Test-Path -LiteralPath $src -PathType Leaf)) { $new += [IO.Path]::GetExtension($src) } # keep the file type
+      $to = Join-Path (Split-Path $src -Parent) $new
+      if (Test-Path -LiteralPath $to) { throw "Something called $new is already there, so nothing was renamed." }
+      if (-not (Confirm-Owner "Zoriva wants to rename:`n$src`n`nto:`n$new`n`nAllow?")) { return 'You said No, so nothing was renamed.' }
+      Rename-Item -LiteralPath $src -NewName $new
+      if (Test-Path -LiteralPath $to) { return "Renamed it. It is now $to." }
+      throw 'The rename did not finish.'
+    }
+    'copy' {
+      $src = Find-Any $a; $dst = Find-Folder $b; $to = Join-Path $dst (Split-Path $src -Leaf)
+      if (Test-Path -LiteralPath $to) { throw "There is already something with that name in $dst, so nothing was copied." }
+      Copy-Item -LiteralPath $src -Destination $to -Recurse
+      if (Test-Path -LiteralPath $to) { return "Copied it. The copy is at $to." }
+      throw 'The copy did not finish.'
+    }
+    'create_document' {
+      $name = ($a -replace '[\\/:*?"<>|]', '').Trim(); if (-not $name) { $name = 'ZORIVA document' }
+      $name = [IO.Path]::GetFileNameWithoutExtension($name); $path = Join-Path $Known['documents'] "$name.docx"
+      if (Test-Path -LiteralPath $path) { throw "$name.docx already exists in Documents. Choose another name." }
+      Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+      $esc = { param($t) [Security.SecurityElement]::Escape($t) }
+      $paras = (@(([string]$b -replace "`r", '') -split "`n") | ForEach-Object { '<w:p><w:r><w:t xml:space="preserve">' + (& $esc $_) + '</w:t></w:r></w:p>' }) -join ''
+      $parts = [ordered]@{
+        '[Content_Types].xml' = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'
+        '_rels/.rels' = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'
+        'word/document.xml' = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + $paras + '<w:sectPr/></w:body></w:document>'
+      }
+      $zip = [IO.Compression.ZipFile]::Open($path, 'Create')
+      try { foreach ($k in $parts.Keys) { $w = New-Object IO.StreamWriter(($zip.CreateEntry($k)).Open(), (New-Object Text.UTF8Encoding($false))); $w.Write($parts[$k]); $w.Dispose() } } finally { $zip.Dispose() }
+      Invoke-Item -LiteralPath $path; return "Created and opened $path."
+    }
+    'search_web' {
+      if (-not $a.Trim()) { throw 'Tell me what to search for.' }
+      $u = 'https://www.google.com/search?q=' + [Uri]::EscapeDataString($a.Trim()); Start-Process $u
+      return "Opened a Google search for $a in your browser."
     }
     'look_screen' {
       if (-not (Confirm-Owner "Zoriva wants to look at your screen once:`n$a`n`nOne picture of everything visible is sent to the AI service for this answer. ZORIVA does not save it. Allow?")) { return 'You said No, so no picture was taken.' }

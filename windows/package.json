@@ -1,7 +1,7 @@
 {
   "name": "zoriva-ai",
   "productName": "ZORIVA AI",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Zoriva, your AI companion for Windows",
   "author": "ZORIVA AI <zorivaai@gmail.com>",
   "main": "main.js",
