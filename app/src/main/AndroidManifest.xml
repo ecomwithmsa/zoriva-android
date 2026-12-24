@@ -59,6 +59,15 @@
             android:name=".CallAssistant"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+        <service
+            android:name=".WaListener"
+            android:exported="true"
+            android:label="ZORIVA AI (WhatsApp messages and calls)"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
         <receiver
             android:name=".Reminders"
             android:exported="false">

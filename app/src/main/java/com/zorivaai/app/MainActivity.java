@@ -152,6 +152,18 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** The phone's own file manager: Google Files, Samsung My Files, Xiaomi, Huawei, Oppo or Android's built-in Files. */
+    Intent fileManager() {
+        PackageManager pm = getPackageManager();
+        for (String p : new String[]{"com.google.android.apps.nbu.files", "com.sec.android.app.myfiles", "com.mi.android.globalFileexplorer", "com.android.fileexplorer", "com.huawei.hidisk", "com.coloros.filemanager", "com.oneplus.filemanager", "com.google.android.documentsui", "com.android.documentsui"}) {
+            Intent i = pm.getLaunchIntentForPackage(p); if (i != null) return i;
+        }
+        Intent docs = new Intent(Intent.ACTION_VIEW).setType("vnd.android.document/root");
+        return docs.resolveActivity(pm) != null ? docs : null;
+    }
+    /** A new WhatsApp message or call while the app is open: the page announces it. */
+    void waIncoming(WaListener.Item it) { js("window.zvWaIn&&zvWaIn(" + WaListener.json(it).toString() + ")"); }
+
     private static String result(boolean ok, String msg) {
         try { return new JSONObject().put("ok", ok).put("msg", msg).toString(); } catch (Exception e) { return "{\"ok\":false}"; }
     }
@@ -250,11 +262,10 @@ public class MainActivity extends Activity {
                 known.put("gmail", "com.google.android.gm");
                 known.put("maps", "com.google.android.apps.maps");
                 known.put("google maps", "com.google.android.apps.maps");
-                known.put("files", "com.google.android.apps.nbu.files");
-                known.put("file manager", "com.google.android.apps.nbu.files");
                 PackageManager pm = getPackageManager();
                 String pkg = known.get(n);
                 Intent launch = pkg != null ? pm.getLaunchIntentForPackage(pkg) : null;
+                if (launch == null && (n.equals("files") || n.equals("file manager") || n.equals("my files") || n.equals("file explorer"))) launch = fileManager();
                 String label = name.trim();
                 if (launch == null) { // match the name shown under the app icon
                     Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
@@ -302,6 +313,52 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface public String shownReminders() { return Reminders.takeShown(MainActivity.this); }
+
+        /** WhatsApp: Android's notification access, switched on by the owner in Android Settings. */
+        @JavascriptInterface public String waStatus() {
+            boolean on = false;
+            try { String l = Settings.Secure.getString(getContentResolver(), "enabled_notification_listeners"); on = l != null && l.contains(getPackageName()); } catch (Exception ignored) { }
+            try { return new JSONObject().put("access", on).put("connected", WaListener.connected).toString(); } catch (Exception e) { return "{}"; }
+        }
+        @JavascriptInterface public void waAccess() { ui.post(() -> { try { startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)); } catch (Exception ignored) { } }); }
+        @JavascriptInterface public String waRecent() { return WaListener.recent(); }
+        /** Replies to the newest WhatsApp message from this person. The owner sees the exact text and taps Send first. */
+        @JavascriptInterface public String waReply(String name, String text) {
+            final String t = text == null ? "" : text.trim();
+            if (t.isEmpty()) return result(false, "There was no message to send.");
+            final WaListener.Item it = WaListener.findReply(name);
+            if (it == null) return result(false, "I can only reply to a WhatsApp message that is still in your notifications. Open WhatsApp to reply" + (name == null || name.isEmpty() ? "." : " to " + name.trim() + "."));
+            ui.post(() -> new android.app.AlertDialog.Builder(MainActivity.this)
+                    .setTitle("Send on WhatsApp to " + it.from + "?").setMessage(t)
+                    .setPositiveButton("Send", (d, w) -> { boolean ok = WaListener.send(MainActivity.this, it, t); js("window.zvPhoneDone&&zvPhoneDone(" + result(ok, ok ? "Sent to " + it.from + " on WhatsApp." : "WhatsApp did not accept the reply. Open WhatsApp to send it.") + ")"); })
+                    .setNegativeButton("Don't send", (d, w) -> js("window.zvPhoneDone&&zvPhoneDone(" + result(false, "Not sent.") + ")"))
+                    .setCancelable(false).show());
+            return result(true, "Showing you the message to " + it.from + ". Tap Send to send it.");
+        }
+        /** Answers or declines the WhatsApp call that is ringing now, with WhatsApp's own buttons. */
+        @JavascriptInterface public String waCall(String what) {
+            WaListener.Item it = WaListener.ringing();
+            if (it == null) return result(false, "No WhatsApp call is ringing now.");
+            boolean answer = "answer".equals(what);
+            android.app.Notification.Action a = answer ? it.answer : it.decline;
+            if (a == null) return result(false, "WhatsApp did not offer that button for this call. Use the WhatsApp screen.");
+            boolean ok = WaListener.press(a);
+            return result(ok, ok ? (answer ? "Answered " : "Declined ") + it.from + "'s WhatsApp call." : "WhatsApp did not respond. Use the WhatsApp screen.");
+        }
+        /** Opens a folder in the phone's file manager. Android lets apps open Downloads directly; other folders open the file manager. */
+        @JavascriptInterface public String openFolder(String name) {
+            String n = name == null ? "" : name.trim().toLowerCase(Locale.ROOT);
+            try {
+                if (n.isEmpty() || n.contains("download")) {
+                    final Intent d = new Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    if (d.resolveActivity(getPackageManager()) != null) { ui.post(() -> startActivity(d)); return result(true, "Opened Downloads."); }
+                }
+                Intent f = fileManager();
+                if (f == null) return result(false, "I couldn't find a file manager on this phone.");
+                final Intent go = f.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); ui.post(() -> startActivity(go));
+                return result(true, n.isEmpty() || n.contains("download") ? "Opened your files." : "Opened your files. Android doesn't let apps jump straight to " + name.trim() + ", so please tap it there.");
+            } catch (Exception e) { return result(false, "Couldn't open your files."); }
+        }
 
         @JavascriptInterface public String openUrl(String url) {
             try {
@@ -359,13 +416,14 @@ public class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); web.saveState(out); }
 
     @Override
-    protected void onResume() { super.onResume(); visible = true; }
+    protected void onResume() { super.onResume(); visible = true; WaListener.page = this; }
 
     @Override
     protected void onPause() { super.onPause(); visible = false; if (tts != null) tts.stop(); if (recognizer != null) recognizer.cancel(); }
 
     @Override
     protected void onDestroy() {
+        if (WaListener.page == this) WaListener.page = null;
         if (tts != null) tts.shutdown();
         if (recognizer != null) recognizer.destroy();
         web.destroy();
